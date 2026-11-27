@@ -10,9 +10,9 @@ Visit our web application at [SCOOP-UI](https://demos.citius.usc.es/scoop/) and 
 
 ### Features
 
-- **Single Resource Input**: When a single source is given as input, e.g., a data schema, an ontology or a set of mapping rules, the application automatically triggers the corresponding shapes extraction component to directly generate the corresponding SHACL shapea.
+- **Single Resource Input**: When a single source is given as input, e.g., a data schema, an ontology or a set of mapping rules, the application automatically triggers the corresponding shapes extraction component to directly generate the corresponding SHACL shapes.
 - **Multiple Resources Inputs**: When multiple resources are given as input, the application invokes the corresponding shape extraction components to extract the shapes and shape integration module to integrate the shapes.
-- **Multiple SHACL Shapes Inputs**: While SCOOP is designed to accommodate various input resouces, this application isolates the integration module of SCOOP to enable the support for integrating multiple inputs of SHACL shapes.
+- **Multiple SHACL Shapes Inputs**: While SCOOP is designed to accommodate various input resources, this application isolates the integration module of SCOOP to enable the support for integrating multiple inputs of SHACL shapes.
 
 ### Configurations
 
@@ -26,7 +26,7 @@ Visit our web application at [SCOOP-UI](https://demos.citius.usc.es/scoop/) and 
 3. **Set Configurations**: Click the setting icon next to translate and integrate button. 
 4. **Generate Output**: Click the translate and integrate button to generate. 
 
-### Installation Steps incase you want to run locally
+### Installation Steps in case you want to run locally
 
 - Java Runtime Environment (JRE) 
 - Python Environment - Version 3.8 or higher
@@ -58,7 +58,7 @@ You have now successfully installed and launched SCOOP-UI, and you can start usi
 
 ### Support and Feedback
 
-If you have any questions or feedback, please feel free to open a issue. We're here to help you make the most out of SCOOP-UI.
+If you have any questions or feedback, please feel free to open an issue. We're here to help you make the most out of SCOOP-UI.
 
 ### License
 
