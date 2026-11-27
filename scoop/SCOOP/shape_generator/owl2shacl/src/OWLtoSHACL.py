@@ -6,6 +6,7 @@ import requests
 
 def translateFromUrl(ontology, output_file="output.ttl"):
 
+    print("Start translating ontology url to SHACL shape by REST API", ontology)
 
     onto = {"ontologies": [ontology]}
     astrea_url = 'https://astrea.linkeddata.es/api/shacl/url'
@@ -15,13 +16,14 @@ def translateFromUrl(ontology, output_file="output.ttl"):
     graph = correctSHACL(graph)
     graph.serialize(destination=output_file, format='turtle')
 
+    print("Saved SHACL shape to ", output_file)
 
 def translateFromFile(ontology, output_file="output.ttl"):
 
-    ontology = rdflib.Graph().parse(ontology, format="turtle").serialize(format="turtle")
+    print("Start translating ontology file to SHACL shape by REST API", ontology)
 
     onto = {
-    "ontology": ontology,
+    "ontology": rdflib.Graph().parse(ontology, format="turtle").serialize(format='turtle'),
     "serialisation": "TURTLE"
     }
     astrea_url = 'https://astrea.linkeddata.es/api/shacl/document'
@@ -29,44 +31,43 @@ def translateFromFile(ontology, output_file="output.ttl"):
     graph = rdflib.Graph().parse(data=shacl_shape.text, format="turtle")
     graph = correctSHACL(graph)
     graph.serialize(destination=output_file, format='turtle')
+    print("Saved SHACL shape to ", output_file)
 
+SRC_DIR = os.path.dirname(os.path.abspath(__file__))
+ASTREA_JAR = os.path.join(SRC_DIR, "Astrea2SHACL.jar")
+ASTREA_KG = os.path.join(SRC_DIR, "Astrea-KG.ttl")
 
-# def translateByJar(ontology, output_file="output.ttl"):
-
-
-
-#     AstreaKG = f"{os.path.dirname(os.path.dirname(__file__))}/src/Astrea-KG.ttl"
-#     astreajarpath = f"{os.path.dirname(os.path.dirname(__file__))}/src/Astrea2SHACL.jar"
-#     # ontology = f"{os.path.dirname(os.path.dirname(__file__))}\..\..\..\..\{ontology}"
-    
-#     subprocesscommand = ['java', '-jar', astreajarpath, AstreaKG, ontology]
-#     result = subprocess.check_output(subprocesscommand, stderr=subprocess.STDOUT, text=True)
-#     graphs = result.split('Astrea2SHACLGraphDelimiter\n')
-#     for item in graphs:
-#         if item != "":
-#             graph = rdflib.Graph()
-#             graph.parse(data=item, format="turtle")
-#             graph = correctSHACL(graph)
-#             graph.serialize(destination=output_file, format='turtle')
 
 def translateByJar(ontology, output_file="output.ttl"):
+    """Translate an ontology file with the bundled Astrea jar (requires a Java runtime)."""
+    print("Start translating ontology to SHACL shape by JAR", ontology)
 
-
-
-    AstreaKG = f"{os.path.dirname(os.path.dirname(__file__))}/src/Astrea-KG.ttl"
-    astreajarpath = f"{os.path.dirname(os.path.dirname(__file__))}/src/Astrea2SHACL.jar"
-    # ontology = f"{os.path.dirname(os.path.dirname(__file__))}\..\..\..\..\{ontology}"
-    
-    subprocesscommand = ['java', '-jar', astreajarpath, AstreaKG, ontology]
+    subprocesscommand = ['java', '-jar', ASTREA_JAR, ASTREA_KG, os.path.abspath(ontology)]
     result = subprocess.check_output(subprocesscommand, stderr=subprocess.STDOUT, text=True)
+    graphs = result.split('Astrea2SHACLGraphDelimiter\n')
+    for item in graphs:
+        if item != "":
+            graph = rdflib.Graph()
+            graph.parse(data=item, format="turtle")
+            graph = correctSHACL(graph)
+            graph.serialize(destination=output_file, format='turtle')
 
-    graph = rdflib.Graph()
-    graph.parse(data=result, format="turtle")
-    graph = correctSHACL(graph)
-    graph.serialize(destination=output_file, format='turtle')
+    print("Saved SHACL shape to ", output_file)
+
+
+def translateOntology(ontology, output_file="output.ttl", method="api"):
+    """Translate an ontology with the selected method: "api" (Astrea REST API, default) or "jar"
+    (bundled Astrea jar). No silent fallback: a failing method raises."""
+    if method == "jar":
+        translateByJar(ontology, output_file)
+    elif method == "api":
+        translateFromFile(ontology, output_file)
+    else:
+        raise ValueError(f"Unknown Astrea method: {method}")
+    print(f"Ontology {ontology} translated with Astrea method: {method}")
 
 def correctSHACL(shape):
-   
+    print("Start fixing OOWL-driven SHACL shapes")
     shaclNS = rdflib.Namespace('http://www.w3.org/ns/shacl#')
     checkList = [shaclNS.nodeKind, shaclNS.datatype, shaclNS.minCount, shaclNS.maxCount, shaclNS.minExclusive, shaclNS.maxExclusive, shaclNS.minInclusive, shaclNS.maxInclusive, shaclNS.minLength, shaclNS.maxLength, shaclNS.pattern, shaclNS.flags, shaclNS.languageIn, shaclNS.uniqueLang, shaclNS.qualifiedMinCount, shaclNS.qualifiedMaxCount]
     checkLiteralList = [shaclNS.minCount, shaclNS.maxCount, shaclNS.minExclusive, shaclNS.maxExclusive, shaclNS.minInclusive, shaclNS.maxInclusive, shaclNS.minLength, shaclNS.maxLength, shaclNS.qualifiedMinCount, shaclNS.qualifiedMaxCount]
@@ -77,18 +78,10 @@ def correctSHACL(shape):
     for s in shape.subjects(rdflib.RDF.type,shaclNS.PropertyShape):
         identifiers.append(s)
     
-    for identifier in identifiers:
-        for check in checkList:
-            number_value = shape.value(identifier, check)
-
     for constraint in checkList:
         for s in identifiers:
             temp = []
             for value in shape.objects(s,constraint):
-                if (constraint in checkLiteralList):
-                    shape.remove((s,constraint,value))
-                    value = rdflib.Literal(int(value))
-                    shape.add((s,constraint,value))
                 temp.append(value)
             if len(temp) > 1:
                 for value in temp:

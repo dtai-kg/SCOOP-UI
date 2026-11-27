@@ -156,7 +156,7 @@ async def integrate(request_data: IntegrationRequest):
                 shIn = ShapeIntegrationAll(shapes_graph, output_file)
             elif request_data.mode == "priority":
                 shIn = ShapeIntegrationPriority(shapes_graph, output_file)
-            elif request_data.mode == "priority_R":
+            elif request_data.mode in ("priorityR", "priority_R"):
                 shIn = ShapeIntegrationPriorityR(shapes_graph, output_file)
             shacl_graph = shIn.integration()
             shutil.rmtree(temp_folder)

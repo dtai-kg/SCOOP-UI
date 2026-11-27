@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import List, Dict
 from rdflib import Graph, Namespace, URIRef, Literal, BNode
 from pyshacl import validate
-import random
 
 
 class ShapeIntegrationAll():
@@ -13,13 +12,18 @@ class ShapeIntegrationAll():
         self.rdfSyntax = Namespace(
             'http://www.w3.org/1999/02/22-rdf-syntax-ns#')
         self.targetDeclarationNS = [self.shaclNS.targetClass, self.shaclNS.targetNode, self.shaclNS.targetSubjectsOf, self.shaclNS.targetObjectsOf]
+        # node kinds that exclude literals: they conflict with sh:datatype, sh:languageIn and value ranges
+        self.nonLiteralKinds = [self.shaclNS.IRI, self.shaclNS.BlankNode, self.shaclNS.BlankNodeOrIRI]
+        # node kinds that allow literals: sh:class cannot hold for a literal value
+        self.literalOnlyKind = self.shaclNS.Literal
         self.propertyPathNS = [self.shaclNS.path]
         self.shapes = shapes
         self.output = output
         self.SHACL = Graph()
 
         self.integrated_identifier = []
-        self.random_number = [random.randint(1000, 9999) for i in range(1000)]
+        # deterministic suffixes for node shape identifiers that already exist in the integrated graph
+        self.identifier_counter = 0
     
     def integration(self):
         """
@@ -43,8 +47,8 @@ class ShapeIntegrationAll():
             common_targets = set(target_current.keys()).intersection(set(target_add.keys()))
             differ_targets = set(target_add.keys()).difference(set(target_current.keys()))
 
-            # Add possible extra constriants for the common targets
-            for target, target_value in common_targets:
+            # Add possible extra constriants for the common targets (sorted: set iteration order depends on the per-process hash seed)
+            for target, target_value in sorted(common_targets, key=str):
                 identifiers_current =  list(target_current[(target, target_value)].keys())
                 identifiers_add =  list(target_add[(target, target_value)].keys())
                 
@@ -57,6 +61,7 @@ class ShapeIntegrationAll():
                         constraints_add = self.getConstraints(shape_add, identifier_add, NodeShapes_add)
                         # Add constraints in the shape that has target declaration
                         for constraint_add, constraint_add_value in constraints_add.items():
+                            # print("constraint_add: ", constraint_add, constraint_add_value)
                             if constraint_add_value == constraints_current.get(constraint_add, None):
                                 continue
                             else:
@@ -66,7 +71,7 @@ class ShapeIntegrationAll():
                         common_paths = set(path_current.keys()).intersection(set(path_add.keys()))
                         differ_paths = set(path_add.keys()).difference(set(path_current.keys()))
 
-                        for path, path_value in common_paths:
+                        for path, path_value in sorted(common_paths, key=str):
 
                             identifiers_path_current =  path_current[(path, path_value)]
                             identifiers_path_add =  path_add[(path, path_value)]
@@ -75,7 +80,6 @@ class ShapeIntegrationAll():
                                 for identifier_path_add in identifiers_path_add:
                                     constraints_current = self.getConstraints(self.SHACL, identifier_path_current, NodeShapes_current)
                                     constraints_add = self.getConstraints(shape_add, identifier_path_add, NodeShapes_add)
-                                    self.constraints_add = constraints_add
                                     # Add constraints in the shape that has property path
                                     for constraint_add, constraint_add_value in constraints_add.items():
                                         if constraint_add_value == constraints_current.get(constraint_add, None):
@@ -83,14 +87,14 @@ class ShapeIntegrationAll():
                                         else:
                                             self.addConstraints(shape_add, identifier_path_current, constraints_current, constraint_add, constraint_add_value)
                         
-                        for path, path_value in differ_paths:
+                        for path, path_value in sorted(differ_paths, key=str):
 
                             identifiers_path_add =  path_add[(path, path_value)]
                             for identifier_path_add in identifiers_path_add:
                                 self.addShape(shape_add, identifier_path_add)
                                 self.SHACL.add((identifier_current, self.shaclNS["property"], identifier_path_add))
                                             
-            for target, target_value in differ_targets:
+            for target, target_value in sorted(differ_targets, key=str):
                 identifiers_add =  list(target_add[(target, target_value)].keys())
 
                 if target == self.shaclNS.targetClass or target == self.shaclNS.targetNode:
@@ -142,7 +146,8 @@ class ShapeIntegrationAll():
                 if s not in self.integrated_identifier:
                     NodeShapes.append(s)
                 else:
-                    new_shape_identifier = URIRef(str(s)+str(self.random_number.pop()))
+                    self.identifier_counter += 1
+                    new_shape_identifier = URIRef(str(s)+str(self.identifier_counter))
                     shape = self.updateShape(shape, s, new_shape_identifier)
 
         return NodeShapes, shape
@@ -206,44 +211,104 @@ class ShapeIntegrationAll():
             or_constraints = {}
 
         if constraint_add == self.shaclNS["class"]:
-            if constraints_current.get(self.shaclNS.nodeKind, None) != self.shaclNS.Literal:
+            # a literal can never be an instance of a class: keep both alternatives
+            literal_current = []
+            if constraints_current.get(self.shaclNS.nodeKind, None) == self.literalOnlyKind:
+                literal_current.append(self.shaclNS.nodeKind)
+            if constraints_current.get(self.shaclNS.datatype, None) != None:
+                literal_current.append(self.shaclNS.datatype)
+            if literal_current != []:
+                for c in literal_current:
+                    self.SHACL.add((bn0, c, constraints_current.get(c)))
+                    self.SHACL.remove((identifier_path_current, c, constraints_current.get(c)))
+                self.SHACL.add((bn1, constraint_add, constraint_add_value))
+                self.SHACL.add((identifier_path_current, self.shaclNS["or"], bn_rdflist))
+                self.transformList(bn_rdflist, [bn0, bn1])
+            elif or_node != None and (or_constraints.get(self.shaclNS.datatype, []) != [] or self.literalOnlyKind in or_constraints.get(self.shaclNS.nodeKind, [])):
+                if constraint_add_value in or_constraints.get(self.shaclNS["class"], []):
+                    return None
+                self.SHACL.remove((identifier_path_current, self.shaclNS["or"], or_node))
+                self.SHACL.add((bn0, self.shaclNS["or"], or_node))
+                self.SHACL.add((bn1, constraint_add, constraint_add_value))
+                self.SHACL.add((identifier_path_current, self.shaclNS["or"], bn_rdflist))
+                self.transformList(bn_rdflist, [bn0, bn1])
+            else:
                 self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
         
         elif constraint_add == self.shaclNS.nodeKind:
-            if constraints_current.get(self.shaclNS.nodeKind, None) == None:
+            
+            if (constraints_current.get(self.shaclNS.nodeKind, None) == None) and (or_constraints.get(self.shaclNS.nodeKind, []) == []):
                 # If there is no nodeKind in previous shape, need to check datatype also
                 if constraint_add_value == self.shaclNS.Literal:
                     if constraints_current.get(self.shaclNS["class"], None) != None:
-                        self.SHACL.remove((identifier_path_current, self.shaclNS["class"], None))
-                    self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
-                elif ("IRI" in str(constraint_add_value)) or ("BlankNode" in str(constraint_add_value)):
+                        # a value with a class cannot be a literal: keep both alternatives
+                        self.SHACL.add((bn0, self.shaclNS["class"], constraints_current.get(self.shaclNS["class"])))
+                        self.SHACL.add((bn1, constraint_add, constraint_add_value))
+                        self.SHACL.remove((identifier_path_current, self.shaclNS["class"], constraints_current.get(self.shaclNS["class"])))
+                        self.SHACL.add((identifier_path_current, self.shaclNS["or"], bn_rdflist))
+                        self.transformList(bn_rdflist, [bn0, bn1])
+                    elif or_node != None and or_constraints.get(self.shaclNS["class"], []) != []:
+                        self.SHACL.remove((identifier_path_current, self.shaclNS["or"], or_node))
+                        self.SHACL.add((bn0, self.shaclNS["or"], or_node))
+                        self.SHACL.add((bn1, constraint_add, constraint_add_value))
+                        self.SHACL.add((identifier_path_current, self.shaclNS["or"], bn_rdflist))
+                        self.transformList(bn_rdflist, [bn0, bn1])
+                    else:
+                        self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
+                elif constraint_add_value in self.nonLiteralKinds:
                     if constraints_current.get(self.shaclNS.datatype, None) == None:
                         self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
                     else:
                         return None
+                else:
+                    # sh:IRIOrLiteral and sh:BlankNodeOrLiteral still admit literals: no conflict with sh:datatype
+                    self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
             elif (constraint_add_value == constraints_current.get(self.shaclNS.nodeKind)) or (constraint_add_value in or_constraints.get(self.shaclNS.nodeKind, [])):
                 return None
             elif or_node != None and (or_constraints.get(self.shaclNS.nodeKind, [])!=[]):
                 self.SHACL.remove((identifier_path_current, self.shaclNS["or"], or_node))
                 self.SHACL.add((bn0, self.shaclNS["or"], or_node))
-                
                 self.SHACL.add((bn1, constraint_add, constraint_add_value))
                 self.SHACL.add((identifier_path_current, self.shaclNS["or"], bn_rdflist))
                 self.transformList(bn_rdflist, [bn0, bn1])                
             else:  
                 self.SHACL.add((bn0, constraint_add, constraints_current.get(constraint_add)))
                 self.SHACL.add((bn1, constraint_add, constraint_add_value))
-                if self.constraints_add.get(self.shaclNS["class"], None) != None:
-                    self.SHACL.add((bn1, self.shaclNS["class"], self.constraints_add.get(self.shaclNS["class"])))
                 self.SHACL.remove((identifier_path_current, constraint_add, constraints_current.get(constraint_add)))
+                if constraint_add_value == self.shaclNS.Literal and constraints_current.get(self.shaclNS["class"], None) != None:
+                    # the class belongs to the alternative that is not a literal
+                    self.SHACL.add((bn0, self.shaclNS["class"], constraints_current.get(self.shaclNS["class"])))
+                    self.SHACL.remove((identifier_path_current, self.shaclNS["class"], constraints_current.get(self.shaclNS["class"])))
                 self.SHACL.add((identifier_path_current, self.shaclNS["or"], bn_rdflist))
                 self.transformList(bn_rdflist, [bn0, bn1])
         
         elif constraint_add == self.shaclNS.datatype:
+            if constraints_current.get(self.shaclNS["class"], None) != None:
+                # a value with a class cannot be a literal: keep both alternatives
+                non_literal_current = [self.shaclNS["class"]]
+                if constraints_current.get(self.shaclNS.nodeKind, None) in self.nonLiteralKinds:
+                    non_literal_current.append(self.shaclNS.nodeKind)
+                for c in non_literal_current:
+                    self.SHACL.add((bn0, c, constraints_current.get(c)))
+                    self.SHACL.remove((identifier_path_current, c, constraints_current.get(c)))
+                self.SHACL.add((bn1, constraint_add, constraint_add_value))
+                self.SHACL.add((identifier_path_current, self.shaclNS["or"], bn_rdflist))
+                self.transformList(bn_rdflist, [bn0, bn1])
+                return None
+            if or_node != None and or_constraints.get(self.shaclNS["class"], []) != [] and constraints_current.get(self.shaclNS.datatype, None) == None:
+                if constraint_add_value in or_constraints.get(self.shaclNS.datatype, []):
+                    return None
+                if or_constraints.get(self.shaclNS.datatype, []) == []:
+                    self.SHACL.remove((identifier_path_current, self.shaclNS["or"], or_node))
+                    self.SHACL.add((bn0, self.shaclNS["or"], or_node))
+                    self.SHACL.add((bn1, constraint_add, constraint_add_value))
+                    self.SHACL.add((identifier_path_current, self.shaclNS["or"], bn_rdflist))
+                    self.transformList(bn_rdflist, [bn0, bn1])
+                    return None
             if constraints_current.get(self.shaclNS.datatype, None) == None and (or_constraints.get(self.shaclNS.datatype, []) == []):
                 if constraints_current.get(self.shaclNS.nodeKind, None) == None and (or_constraints.get(self.shaclNS.nodeKind, []) == []):
                     self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
-                elif "Literal" in str(constraints_current.get(self.shaclNS.nodeKind)) or ("Literal" in str(or_constraints.get(self.shaclNS.nodeKind, []))):
+                elif (constraints_current.get(self.shaclNS.nodeKind) not in self.nonLiteralKinds and constraints_current.get(self.shaclNS.nodeKind) != None) or any(k not in self.nonLiteralKinds for k in or_constraints.get(self.shaclNS.nodeKind, [])):
                     self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
                 elif constraints_current.get(self.shaclNS.nodeKind) != None:    
                     self.SHACL.add((bn0, self.shaclNS.nodeKind, constraints_current.get(self.shaclNS.nodeKind)))
@@ -300,7 +365,7 @@ class ShapeIntegrationAll():
                 if constraint_add_value in or_constraints.get(self.shaclNS.minExclusive, []):
                     return None
                 else:
-                    if ((constraints_current.get(self.shaclNS.nodeKind, None) == None) or "Literal" in str(constraints_current.get(self.shaclNS.nodeKind, None))):
+                    if (constraints_current.get(self.shaclNS.nodeKind, None) not in self.nonLiteralKinds):
                         if (or_constraints.get(self.shaclNS.nodeKind, []) == []) or (self.shaclNS.Literal in or_constraints.get(self.shaclNS.nodeKind, [])) or (self.shaclNS.IRIOrLiteral in or_constraints.get(self.shaclNS.nodeKind, [])) or (self.shaclNS.BlankNodeOrLiteral in or_constraints.get(self.shaclNS.nodeKind, [])):
                             if (constraints_current.get(self.shaclNS.maxExclusive, None) == None or constraint_add_value < constraints_current.get(self.shaclNS.maxExclusive, None)) and (constraints_current.get(self.shaclNS.maxInclusive, None) == None or constraint_add_value < constraints_current.get(self.shaclNS.maxInclusive, None)):
                                 if (or_constraints.get(self.shaclNS.maxExclusive, []) == []) or (constraint_add_value < or_constraints.get(self.shaclNS.maxExclusive, [])) and (or_constraints.get(self.shaclNS.maxInclusive, []) == []) or (constraint_add_value < or_constraints.get(self.shaclNS.maxInclusive, [])):
@@ -365,7 +430,7 @@ class ShapeIntegrationAll():
                 if constraint_add_value in or_constraints.get(self.shaclNS.minExclusive, []):
                     return None
                 else:
-                    if (constraints_current.get(self.shaclNS.nodeKind, None) == None) or "Literal" in str(constraints_current.get(self.shaclNS.nodeKind, None)):
+                    if constraints_current.get(self.shaclNS.nodeKind, None) not in self.nonLiteralKinds:
                         if (or_constraints.get(self.shaclNS.nodeKind, []) == []) or (self.shaclNS.Literal in or_constraints.get(self.shaclNS.nodeKind, [])) or (self.shaclNS.IRIOrLiteral in or_constraints.get(self.shaclNS.nodeKind, [])) or (self.shaclNS.BlankNodeOrLiteral in or_constraints.get(self.shaclNS.nodeKind, [])):
                             if (constraints_current.get(self.shaclNS.minExclusive, None) == None or constraint_add_value > constraints_current.get(self.shaclNS.minExclusive, None)) and (constraints_current.get(self.shaclNS.minInclusive, None) == None or constraint_add_value > constraints_current.get(self.shaclNS.minInclusive, None)):
                                 if (or_constraints.get(self.shaclNS.minExclusive, []) == []) or (constraint_add_value > or_constraints.get(self.shaclNS.minExclusive, [])) and (or_constraints.get(self.shaclNS.minInclusive, []) == []) or (constraint_add_value > or_constraints.get(self.shaclNS.minInclusive, [])):
@@ -418,7 +483,7 @@ class ShapeIntegrationAll():
                     return None
                 else:
                     if constraint_add_value not in or_constraints.get(self.shaclNS.minInclusive, []):
-                        if (constraints_current.get(self.shaclNS.nodeKind, None) == None) or "Literal" in str(constraints_current.get(self.shaclNS.nodeKind, None)):
+                        if constraints_current.get(self.shaclNS.nodeKind, None) not in self.nonLiteralKinds:
                             if (or_constraints.get(self.shaclNS.nodeKind, []) == []) or (self.shaclNS.Literal in or_constraints.get(self.shaclNS.nodeKind, [])) or (self.shaclNS.IRIOrLiteral in or_constraints.get(self.shaclNS.nodeKind, [])) or (self.shaclNS.BlankNodeOrLiteral in or_constraints.get(self.shaclNS.nodeKind, [])):
                                 if (constraints_current.get(self.shaclNS.maxExclusive, None) == None or constraint_add_value < constraints_current.get(self.shaclNS.maxExclusive, None)) and (constraints_current.get(self.shaclNS.maxInclusive, None) == None or constraint_add_value <= constraints_current.get(self.shaclNS.maxInclusive, None)):
                                     if (or_constraints.get(self.shaclNS.maxExclusive, []) == []) or (constraint_add_value < or_constraints.get(self.shaclNS.maxExclusive, [])) and (or_constraints.get(self.shaclNS.maxInclusive, []) == []) or (constraint_add_value <= or_constraints.get(self.shaclNS.maxInclusive, [])):
@@ -472,7 +537,7 @@ class ShapeIntegrationAll():
                 if constraint_add_value in or_constraints.get(self.shaclNS.minExclusive, []):
                     return None
                 else:
-                    if (constraints_current.get(self.shaclNS.nodeKind, None) == None) or "Literal" in str(constraints_current.get(self.shaclNS.nodeKind, None)):
+                    if constraints_current.get(self.shaclNS.nodeKind, None) not in self.nonLiteralKinds:
                         if (or_constraints.get(self.shaclNS.nodeKind, []) == []) or (self.shaclNS.Literal in or_constraints.get(self.shaclNS.nodeKind, [])) or (self.shaclNS.IRIOrLiteral in or_constraints.get(self.shaclNS.nodeKind, [])) or (self.shaclNS.BlankNodeOrLiteral in or_constraints.get(self.shaclNS.nodeKind, [])):
                             if (constraints_current.get(self.shaclNS.minExclusive, None) == None or constraint_add_value > constraints_current.get(self.shaclNS.minExclusive, None)) and (constraints_current.get(self.shaclNS.minInclusive, None) == None or constraint_add_value >= constraints_current.get(self.shaclNS.minInclusive, None)):
                                 if (or_constraints.get(self.shaclNS.minExclusive, []) == []) or (constraint_add_value > or_constraints.get(self.shaclNS.minExclusive, [])) and (or_constraints.get(self.shaclNS.minInclusive, []) == []) or (constraint_add_value >= or_constraints.get(self.shaclNS.minInclusive, [])):
@@ -778,9 +843,9 @@ class ShapeIntegrationAll():
                 classes.add(o)
             elif p == self.shaclNS.path or p == self.shaclNS.targetSubjectsOf or p == self.shaclNS.targetObjectsOf:
                 properties.add(o)
-        # print("STATS: ")
-        # print("\t Number of classes: ", len(classes))
-        # print("\t Number of properties: ", len(properties))
+        print("STATS: ")
+        print("\t Number of classes: ", len(classes))
+        print("\t Number of properties: ", len(properties))
 
     def writeShapeToFile(self):
         self.STATS()
@@ -790,7 +855,7 @@ class ShapeIntegrationAll():
         if not r[0]:
             print(r[2])
         self.SHACL.serialize(destination=self.output, format='turtle')
-        # print("Saved final file in ", self.output)
+        print("Saved final file in ", self.output)
 
 if __name__ == "__main__":
 

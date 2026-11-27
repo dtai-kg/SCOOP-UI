@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import List, Dict
 from rdflib import Graph, Namespace, URIRef, Literal, BNode
 from pyshacl import validate
-import random
 
 
 class ShapeIntegrationPriority():
@@ -13,13 +12,18 @@ class ShapeIntegrationPriority():
         self.rdfSyntax = Namespace(
             'http://www.w3.org/1999/02/22-rdf-syntax-ns#')
         self.targetDeclarationNS = [self.shaclNS.targetClass, self.shaclNS.targetNode, self.shaclNS.targetSubjectsOf, self.shaclNS.targetObjectsOf]
+        # node kinds that exclude literals: they conflict with sh:datatype, sh:languageIn and value ranges
+        self.nonLiteralKinds = [self.shaclNS.IRI, self.shaclNS.BlankNode, self.shaclNS.BlankNodeOrIRI]
+        # node kinds that allow literals: sh:class cannot hold for a literal value
+        self.literalOnlyKind = self.shaclNS.Literal
         self.propertyPathNS = [self.shaclNS.path]
         self.shapes = shapes
         self.output = output
         self.SHACL = Graph()
 
         self.integrated_identifier = []
-        self.random_number = [random.randint(1000, 9999) for i in range(1000)]
+        # deterministic suffixes for node shape identifiers that already exist in the integrated graph
+        self.identifier_counter = 0
     
     def integration(self):
         """
@@ -43,8 +47,8 @@ class ShapeIntegrationPriority():
             common_targets = set(target_current.keys()).intersection(set(target_add.keys()))
             differ_targets = set(target_add.keys()).difference(set(target_current.keys()))
 
-            # Add possible extra constriants for the common targets
-            for target, target_value in common_targets:
+            # Add possible extra constriants for the common targets (sorted: set iteration order depends on the per-process hash seed)
+            for target, target_value in sorted(common_targets, key=str):
                 identifiers_current =  list(target_current[(target, target_value)].keys())
                 identifiers_add =  list(target_add[(target, target_value)].keys())
                 
@@ -67,7 +71,7 @@ class ShapeIntegrationPriority():
                         common_paths = set(path_current.keys()).intersection(set(path_add.keys()))
                         differ_paths = set(path_add.keys()).difference(set(path_current.keys()))
 
-                        for path, path_value in common_paths:
+                        for path, path_value in sorted(common_paths, key=str):
 
                             identifiers_path_current =  path_current[(path, path_value)]
                             identifiers_path_add =  path_add[(path, path_value)]
@@ -83,13 +87,13 @@ class ShapeIntegrationPriority():
                                         else:
                                             self.addConstraints(shape_add, identifier_path_current, constraints_current, constraint_add, constraint_add_value)
                         
-                        for path, path_value in differ_paths:
+                        for path, path_value in sorted(differ_paths, key=str):
                             identifiers_path_add =  path_add[(path, path_value)]
                             for identifier_path_add in identifiers_path_add:
                                 self.addShape(shape_add, identifier_path_add)
                                 self.SHACL.add((identifier_current, self.shaclNS["property"], identifier_path_add))
                                             
-            for target, target_value in differ_targets:
+            for target, target_value in sorted(differ_targets, key=str):
                 identifiers_add =  list(target_add[(target, target_value)].keys())
 
                 if target == self.shaclNS.targetClass or target == self.shaclNS.targetNode:
@@ -139,7 +143,8 @@ class ShapeIntegrationPriority():
                 if s not in self.integrated_identifier:
                     NodeShapes.append(s)
                 else:
-                    new_shape_identifier = URIRef(str(s)+str(self.random_number.pop()))
+                    self.identifier_counter += 1
+                    new_shape_identifier = URIRef(str(s)+str(self.identifier_counter))
                     shape = self.updateShape(shape, s, new_shape_identifier)
 
         return NodeShapes, shape
@@ -172,31 +177,38 @@ class ShapeIntegrationPriority():
         # Wrong: Conflict checking: checking whether the added constraint (already exsit) will cause the conform result to violation
         # Conflict checking: 
         if constraint_add == self.shaclNS["class"]:
-            if constraints_current.get(self.shaclNS.nodeKind, None) != self.shaclNS.Literal:
-                self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
+            # a literal can never be an instance of a class
+            if constraints_current.get(self.shaclNS.nodeKind, None) == self.literalOnlyKind or constraints_current.get(self.shaclNS.datatype, None) != None:
+                return None
+            self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
         
         elif constraint_add == self.shaclNS.nodeKind:
             if constraints_current.get(self.shaclNS.nodeKind, None) == None:
                 # If there is no nodeKind in previous shape, need to check datatype also
                 if constraint_add_value == self.shaclNS.Literal:
                     if constraints_current.get(self.shaclNS["class"], None) != None:
-                        self.SHACL.remove((identifier_path_current, self.shaclNS["class"], None))
+                        return None
                     self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
-                elif ("IRI" in str(constraint_add_value)) or ("BlankNode" in str(constraint_add_value)):
+                elif constraint_add_value in self.nonLiteralKinds:
                     if constraints_current.get(self.shaclNS.datatype, None) == None:
                         self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
                     else:
                         return None
+                else:
+                    # sh:IRIOrLiteral and sh:BlankNodeOrLiteral still admit literals: no conflict with sh:datatype
+                    self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
             elif constraints_current.get(self.shaclNS.nodeKind) == constraint_add_value:
                 return None
             elif (constraints_current.get(self.shaclNS.nodeKind) == self.shaclNS.IRI) and ((constraint_add_value == self.shaclNS.BlankNodeOrIRI) or (constraint_add_value == self.shaclNS.IRIOrLiteral)):
                 pass
         
         elif constraint_add == self.shaclNS.datatype:
+            if constraints_current.get(self.shaclNS["class"], None) != None:
+                return None  # a value with a class cannot be a literal
             if constraints_current.get(self.shaclNS.datatype, None) == None:
                 if constraints_current.get(self.shaclNS.nodeKind, None) == None:
                     self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
-                elif "Literal" in str(constraints_current.get(self.shaclNS.nodeKind)):
+                elif constraints_current.get(self.shaclNS.nodeKind) not in self.nonLiteralKinds:
                     self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
                 else:
                     return None
@@ -224,7 +236,7 @@ class ShapeIntegrationPriority():
         elif constraint_add == self.shaclNS.minExclusive:
             if constraints_current.get(self.shaclNS.minExclusive, None) != None:
                 pass
-            elif (constraints_current.get(self.shaclNS.nodeKind, None) == None) or "Literal" in str(constraints_current.get(self.shaclNS.nodeKind, None)):
+            elif constraints_current.get(self.shaclNS.nodeKind, None) not in self.nonLiteralKinds:
                 if (constraints_current.get(self.shaclNS.maxExclusive, None) == None or constraint_add_value < constraints_current.get(self.shaclNS.maxExclusive, None)) and (constraints_current.get(self.shaclNS.maxInclusive, None) == None or constraint_add_value < constraints_current.get(self.shaclNS.maxInclusive, None)):
                     if "string" not in str(constraints_current.get(self.shaclNS.datatype, None)):
                         self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
@@ -232,7 +244,7 @@ class ShapeIntegrationPriority():
         elif constraint_add == self.shaclNS.maxExclusive:
             if constraints_current.get(self.shaclNS.maxExclusive, None) != None:
                 pass
-            elif (constraints_current.get(self.shaclNS.nodeKind, None) == None) or "Literal" in str(constraints_current.get(self.shaclNS.nodeKind, None)):
+            elif constraints_current.get(self.shaclNS.nodeKind, None) not in self.nonLiteralKinds:
                 if (constraints_current.get(self.shaclNS.minExclusive, None) == None or constraint_add_value > constraints_current.get(self.shaclNS.minExclusive, None)) and (constraints_current.get(self.shaclNS.minInclusive, None) == None or constraint_add_value > constraints_current.get(self.shaclNS.minInclusive, None)):
                     if "string" not in str(constraints_current.get(self.shaclNS.datatype, None)):
                         self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
@@ -240,7 +252,7 @@ class ShapeIntegrationPriority():
         elif constraint_add == self.shaclNS.minInclusive:
             if constraints_current.get(self.shaclNS.minInclusive, None) != None:
                 pass
-            elif (constraints_current.get(self.shaclNS.nodeKind, None) == None) or "Literal" in str(constraints_current.get(self.shaclNS.nodeKind, None)):
+            elif constraints_current.get(self.shaclNS.nodeKind, None) not in self.nonLiteralKinds:
                 if (constraints_current.get(self.shaclNS.maxExclusive, None) == None or constraint_add_value < constraints_current.get(self.shaclNS.maxExclusive, None)) and (constraints_current.get(self.shaclNS.maxInclusive, None) == None or constraint_add_value <= constraints_current.get(self.shaclNS.maxInclusive, None)):
                     if "string" not in str(constraints_current.get(self.shaclNS.datatype, None)):
                         self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
@@ -248,7 +260,7 @@ class ShapeIntegrationPriority():
         elif constraint_add == self.shaclNS.maxInclusive:
             if constraints_current.get(self.shaclNS.maxInclusive, None) != None:
                 pass
-            elif (constraints_current.get(self.shaclNS.nodeKind, None) == None) or "Literal" in str(constraints_current.get(self.shaclNS.nodeKind, None)):
+            elif constraints_current.get(self.shaclNS.nodeKind, None) not in self.nonLiteralKinds:
                 if (constraints_current.get(self.shaclNS.minExclusive, None) == None or constraint_add_value > constraints_current.get(self.shaclNS.minExclusive, None)) and (constraints_current.get(self.shaclNS.minInclusive, None) == None or constraint_add_value >= constraints_current.get(self.shaclNS.minInclusive, None)):
                     if "string" not in str(constraints_current.get(self.shaclNS.datatype, None)):
                         self.SHACL.add((identifier_path_current, constraint_add, constraint_add_value))
@@ -423,9 +435,9 @@ class ShapeIntegrationPriority():
                 classes.add(o)
             elif p == self.shaclNS.path or p == self.shaclNS.targetSubjectsOf or p == self.shaclNS.targetObjectsOf:
                 properties.add(o)
-        # print("STATS: ")
-        # print("\t Number of classes: ", len(classes))
-        # print("\t Number of properties: ", len(properties))
+        print("STATS: ")
+        print("\t Number of classes: ", len(classes))
+        print("\t Number of properties: ", len(properties))
 
     def writeShapeToFile(self):
         self.STATS()
@@ -435,4 +447,4 @@ class ShapeIntegrationPriority():
         if not r[0]:
             print(r[2])
         self.SHACL.serialize(destination=self.output, format='turtle')
-        # print("Saved final file in ", self.output)
+        print("Saved final file in ", self.output)

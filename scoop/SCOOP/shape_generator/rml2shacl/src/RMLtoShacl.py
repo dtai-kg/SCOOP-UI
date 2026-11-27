@@ -242,3 +242,4 @@ class RMLtoSHACL:
 
         return self.SHACL.graph
 
+
